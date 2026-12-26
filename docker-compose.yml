@@ -1,0 +1,75 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: project-omega-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-omega}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-omega_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-project_omega}
+    ports:
+      - "5433:5432"
+    volumes:
+      - omega_pgdata:/var/lib/postgresql/data
+      - ./infra/docker/postgres-init.sql:/docker-entrypoint-initdb.d/01-pgvector.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-omega} -d ${POSTGRES_DB:-project_omega}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Optional Redis cache & rate limiter (start with: docker compose --profile full up -d)
+  redis:
+    image: redis:7-alpine
+    container_name: project-omega-redis
+    profiles: ["full"]
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Optional full-stack containerized backend (docker compose --profile full up --build)
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ../infra/docker/backend.Dockerfile
+    container_name: project-omega-backend
+    profiles: ["full"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-omega}:${POSTGRES_PASSWORD:-omega_dev_password}@postgres:5432/${POSTGRES_DB:-project_omega}
+      LOCAL_STORAGE_PATH: /app/data/uploads
+    ports:
+      - "8000:8000"
+    volumes:
+      - omega_uploads:/app/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  # Optional full-stack containerized frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../infra/docker/frontend.Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+    container_name: project-omega-frontend
+    profiles: ["full"]
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
+volumes:
+  omega_pgdata:
+  omega_uploads:
